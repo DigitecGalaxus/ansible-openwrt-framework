@@ -1,0 +1,12 @@
+- name: OpenWRT Gateways
+  hosts: all
+  gather_facts: true
+  become: false
+  serial: "{{ parallel | default('1') }}"
+  vars:
+    ansible_user: 'root'
+  roles:
+    - {role: '../../../roles/openwrt/pretasks', tags: 'pretasks'}
+    - {role: '../../../roles/openwrt/config', tags: 'config'}
+    - {role: '../../../roles/openwrt/wan_failover', tags: 'wan_failover'}
+    

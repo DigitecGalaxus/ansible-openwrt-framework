@@ -1,0 +1,10 @@
+package https-dns-proxy
+
+config main 'config'
+	option dnsmasq_config_update '-'
+	option force_dns '0'
+	list force_dns_port '53'
+	list force_dns_port '853'
+	option procd_trigger_wan6 '0'
+
+

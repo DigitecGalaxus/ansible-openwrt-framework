@@ -1,0 +1,113 @@
+package firewall
+
+config defaults
+	option input 'DROP'
+	option output 'ACCEPT'
+	option forward 'DROP'
+	option synflood_protect '1'
+
+{% for network in networks %}
+config zone
+	option name '{{ network.alias}}'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'ACCEPT'
+	list network '{{ network.alias}}'
+
+{% if network.internet_access is not defined or (network.internet_access is defined and network.internet_access) %}
+config forwarding
+	option src '{{ network.alias}}'
+	option dest 'wan'
+{% endif %}
+
+{% if network.has_access_to is defined %}
+{% for access in network.has_access_to %}
+config forwarding
+	option src '{{ network.alias }}'
+	option dest '{{ access }}'
+
+{% endfor %}
+{% endif %}
+{% endfor -%}
+
+config zone
+	option name 'wan'
+	option input 'DROP'
+	option output 'ACCEPT'
+	option forward 'DROP'
+	option masq '1'
+	option mtu_fix '1'
+	list network 'wan'
+	list network 'wanb'
+
+config rule
+	option name 'Allow-DHCP-Renew'
+	option src 'wan'
+	option proto 'udp'
+	option dest_port '68'
+	option target 'ACCEPT'
+	option family 'ipv4'
+
+config zone
+	option name 'tailscale'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'ACCEPT'
+	option mtu_fix '1'
+	list network 'tailscale'
+
+{% for network in networks %}
+{% if network.routes_advertised is defined and network.routes_advertised %}
+config forwarding
+	option src 'tailscale'
+	option dest '{{ network.alias }}'
+
+config forwarding
+	option src '{{ network.alias }}'
+	option dest 'tailscale'
+
+{% endif %}
+{% endfor -%}
+
+config forwarding
+	option src 'tailscale'
+	option dest 'wan'
+
+{% for network in networks %}
+{% if network.alias == 'internal' %}
+config nat
+	option name 'Fix-Self-Address'
+	option src 'tailscale'
+	option src_ip '{{ ansible_facts['tailscale0']['ipv4']['address'] }}'
+	option dest_ip '10.0.0.0/8'
+	option target 'SNAT'
+	option snat_ip '{{ network.gateway_address }}'
+	list proto 'all'
+
+{% endif %}
+{% endfor -%}
+
+# Firewallrules go here.
+config rule
+	option name 'Allow-Tailscale-In'
+	option src 'tailscale'
+	option target 'ACCEPT'
+	list proto 'all'
+
+config rule
+	option name 'Suppress-LuCI-lansolo'
+	list proto 'tcp'
+	option src 'lansolo'
+	option dest_port '80 443'
+	option target 'DROP'
+
+config rule
+	option name 'Suppress-LuCI-restricted'
+	list proto 'tcp'
+	option src 'restricted'
+	option dest_port '80 443'
+	option target 'DROP'
+
+{% if additional_firewall_config is defined %}
+{{ additional_firewall_config }}
+{% endif %}

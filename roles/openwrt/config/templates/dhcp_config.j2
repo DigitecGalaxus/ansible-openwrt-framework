@@ -1,0 +1,131 @@
+package dhcp
+
+{% for network in networks %}
+config dnsmasq '{{ network.alias }}_dns'
+	option domainneeded '1'
+	option localise_queries '1'
+	option rebind_protection '0'
+	option domain '{{ network.domain_name }}'
+	option expandhosts '1'
+	option cachesize '1000'
+	option authoritative '1'
+	option readethers '1'
+	option leasefile '/etc/dhcp.leases.{{ network.alias }}'
+	option localservice '1'
+	option ednspacket_max '1232'
+	option dhcpleasemax '10000'
+	option dnsforwardmax '500'
+	option quietdhcp '1'
+{% if network.conditional_dns is defined %}
+{% for conditional_dns_route in network.conditional_dns %}
+{% for server in global_int_dns %}
+	list server '/{{ conditional_dns_route }}/{{ server.server }}'
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% for whitelist_entry in adblock_whitelist %}
+	list server '/{{ whitelist_entry }}/1.1.1.1'
+{% endfor %}
+	list server '{{ network.name_server }}'
+	option noresolv '1'
+	list interface '{{ network.alias }}'
+{% if network.alias != "internal" %}
+	list notinterface 'loopback'
+{% endif %}
+
+{% endfor -%}
+
+{% for network in networks %}
+{% if network.range is defined %}
+config dhcp '{{ network.alias }}'
+	option interface '{{ network.alias }}'
+{% if ha_setup is defined %}
+	option listen_address '{{ network.gateway_address }}'
+{% endif %}
+	list dhcp_option '3,{{ network.gateway_address }}'
+	list dhcp_option '6,{{ network.gateway_address }}'
+{% if ntp is defined and ntp.enable_server is defined and ntp.enable_server == 1 %}
+	list dhcp_option '42,{{ network.gateway_address }}'
+{% endif %}
+	option instance '{{ network.alias }}_dns'
+	option start '{{ network.range.start }}'
+	option limit '{{ network.range.limit }}'
+	option leasetime '1h'
+	option dhcpv4 'server'
+	option force '1'
+
+{% if network.netboot_server is defined %}
+config boot
+	option filename 'tag:efi64,ipxe64.efi'
+	option servername '{{ network.alias }}'
+	option serveraddress '{{ network.netboot_server }}'
+{% if network.vlan != "native" %}
+	option networkid '{{ network.interface }}.{{ network.vlan }}'
+{% else %}
+	option networkid '{{ network.interface }}'
+{% endif %}
+
+config boot
+	option filename 'tag:efi32,ipxe32.efi'
+	option servername '{{ network.alias }}'
+	option serveraddress '{{ network.netboot_server }}'
+{% if network.vlan != "native" %}
+	option networkid '{{ network.interface }}.{{ network.vlan }}'
+{% else %}
+	option networkid '{{ network.interface }}'
+{% endif %}
+
+config boot
+	option filename 'tag:bios,undionly.kpxe'
+	option servername '{{ network.alias }}'
+	option serveraddress '{{ network.netboot_server }}'
+{% if network.vlan != "native" %}
+	option networkid '{{ network.interface }}.{{ network.vlan }}'
+{% else %}
+	option networkid '{{ network.interface }}'
+{% endif %}
+
+{% endif %}
+{% endif %}
+{% endfor %}
+config dhcp 'wan'
+	option interface 'wan'
+	option ignore '1'
+
+config odhcpd 'odhcpd'
+	option maindhcp '0'
+	option leasefile '/tmp/hosts/odhcpd'
+	option leasetrigger '/usr/sbin/odhcpd-update'
+	option loglevel '4'
+
+config match
+	option networkid 'bios'
+	option match '60,PXEClient:Arch:00000'
+
+config match
+	option networkid 'efi32'
+	option match '60,PXEClient:Arch:00006'
+
+config match
+	option networkid 'efi64'
+	option match '60,PXEClient:Arch:00007'
+
+config match
+	option networkid 'efi64'
+	option match '60,PXEClient:Arch:00009'
+
+{% for static_ip in static_ips %}
+config host
+{% if static_ip.name != "" %}
+	option name '{{ static_ip.name }}'
+{% endif %}
+	option ip '{{ static_ip.ip }}'
+	option leasetime 'infinite'
+	list mac '{{ static_ip.mac }}'
+	option instance '{{ static_ip.net}}_dns'
+
+{% endfor -%}
+
+{% if additional_dhcp_config is defined %}
+{{ additional_dhcp_config}}
+{% endif %}

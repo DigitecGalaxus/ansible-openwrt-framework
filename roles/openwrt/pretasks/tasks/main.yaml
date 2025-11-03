@@ -1,0 +1,32 @@
+# Assert that variales do not have values that are invalid in the openwrt config
+
+- name: Validate that 'name' contains no spaces
+  ansible.builtin.assert:
+    that: "' ' not in item.name"
+    msg: "The name '{{ item.name }}' contains a space, which is not allowed."
+  loop: "{{ static_ips }}"
+  check_mode: false # Run in diff mode too
+
+- name: Validate no duplicate MAC addresses in static_ips
+  ansible.builtin.assert:
+    that: "static_ips | map(attribute='mac') | list | length == static_ips | map(attribute='mac') | unique | list | length"
+    msg: >
+      Duplicate MAC addresses found in static_ips:
+      {% for mac, items in (static_ips | groupby('mac')) %}
+      {% if items | length > 1 %}
+      - {{ mac }} used by: {{ items | map(attribute='name') | join(', ') }}
+      {% endif %}
+      {% endfor %}
+  check_mode: false # Run it in diff mode too
+
+- name: Validate no duplicate IP addresses in static_ips
+  ansible.builtin.assert:
+    that: "static_ips | map(attribute='ip') | list | length == static_ips | map(attribute='ip') | unique | list | length"
+    msg: >
+      Duplicate IP addresses found in static_ips:
+      {% for ip, items in (static_ips | groupby('ip')) %}
+      {% if items | length > 1 %}
+      - {{ ip }} used by: {{ items | map(attribute='name') | join(', ') }}
+      {% endif %}
+      {% endfor %}
+  check_mode: false # Run in diff mode too

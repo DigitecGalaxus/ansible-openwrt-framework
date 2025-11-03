@@ -1,0 +1,9 @@
+---
+- name: Reboot OpenWRT
+  ansible.builtin.reboot:
+    msg: "Rebooting due to numerous changes."
+    reboot_timeout: 600
+    reboot_command: /sbin/reboot
+    post_reboot_delay: 120
+    connect_timeout: 5
+    test_command: id

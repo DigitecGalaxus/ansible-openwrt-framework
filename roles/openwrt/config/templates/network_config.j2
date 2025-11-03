@@ -1,0 +1,81 @@
+package network
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config globals 'globals'
+
+{% for network in networks %}
+config interface '{{ network.alias }}'
+{% if network.vlan != "native" %}
+	option device '{{ network.interface }}.{{ network.vlan }}'
+{% else %}
+	option device '{{ network.interface }}'
+{% endif %}
+	option proto 'static'
+	option ipaddr '{{ network.gateway_address }}'
+	option netmask '{{ network.mask}}'
+	option ipv6 '0'
+	option delegate '0'
+	list dns_search '{{ network.domain_name }}'
+
+{% if network.vlan != "native" %}
+config device
+	option type '8021q'
+	option ifname '{{ network.interface }}'
+	option vid '{{ network.vlan }}'
+	option name '{{ network.interface }}.{{ network.vlan }}'
+	option ipv6 '0'
+
+{% endif %}
+{% endfor -%}
+
+{% if static_wan_interfaces is defined %}
+{% for interface_name, interface_config in static_wan_interfaces.items() %}
+config interface '{{ interface_name }}'
+	option device '{{ interface_config.device }}'
+	option proto '{{ interface_config.proto }}'
+	option ipaddr '{{ interface_config.ipaddr }}'
+	option netmask '{{ interface_config.netmask }}'
+	option gateway '{{ interface_config.gateway }}'
+	option broadcast '{{ interface_config.broadcast }}'
+	option metric '{{ interface_config.metric }}'
+	option ipv6 '0'
+	list dns '1.1.1.1'
+	list dns '1.0.0.1'
+
+{% endfor %}
+{% endif %}
+{% if static_wan_interfaces is not defined or 'wan' not in static_wan_interfaces -%}
+config interface 'wan'
+	option device 'eth0'
+{% if ha_setup is defined %}
+	option proto 'static'
+{% else %}
+	option proto 'dhcp'
+	option metric '10'
+{% endif %}
+	option ipv6 '0'
+
+{% endif -%}
+
+{% if static_wan_interfaces is not defined or 'wanb' not in static_wan_interfaces %}
+config interface 'wanb'
+	option device 'eth1'
+{% if ha_setup is defined %}
+	option proto 'static'
+{% else %}
+	option proto 'dhcp'
+	option metric '20'
+{% endif %}
+	option ipv6 '0'
+
+{% endif -%}
+
+config interface 'tailscale'
+	option proto 'none'
+	option device 'tailscale0'
+

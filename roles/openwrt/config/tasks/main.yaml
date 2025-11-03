@@ -1,0 +1,232 @@
+---
+# Solution taken from https://github.com/ansible/ansible/issues/18782, we want to make sure that if we misconfigure a gateway such that it is no longer reachable, we don't continue with other gateways to break as little as possible.
+- name: Ensure that if a host is unreachable, the playbook stops
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts == ansible_play_hosts_all
+
+# This will install startup scripts; see https://openwrt.org/docs/guide-developer/uci-defaults.
+- name: Copy uci-default scripts to OpenWRT
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0755'
+  become: true
+  loop:
+    - { src: '70-rootpt-resize', dest: '/etc/uci-defaults/70-rootpt-resize' } # Resize partition https://openwrt.org/docs/guide-user/advanced/expand_root
+    - { src: '80-rootfs-resize', dest: '/etc/uci-defaults/80-rootfs-resize' } # Resize filesystem https://openwrt.org/docs/guide-user/advanced/expand_root
+    - { src: '98-tailscale-setsleep', dest: '/etc/uci-defaults/98-tailscale-setsleep' } # Delay start of tailscale due to network readiness.
+
+- name: Copy sysctl configuration files to OpenWRT
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  become: true
+  loop:
+    # This will set the sysctl variables to increase the arp cache size.
+    - { src: '15-arp-cache-size.conf', dest: '/etc/sysctl.d/15-arp-cache-size.conf' }
+    # This will set maximum number of tcp connections to prevent connection drops that are logged like this: nf_conntrack: table full, dropping packet
+    - { src: '20-netfilter-max-connections.conf', dest: '/etc/sysctl.d/20-netfilter-max-connections.conf' }
+
+- name: Diff Configs
+  tags: diff
+  when: ansible_check_mode or not ansible_check_mode
+  block:
+    - name: Find all .j2 files in the templates folder
+      ansible.builtin.find:
+        patterns: '*.j2'
+        paths: "{{ playbook_dir }}/../../roles/openwrt/config/templates"
+      register: j2_files
+      run_once: true
+      delegate_to: localhost
+
+    - name: Ensure the destination directory exists locally
+      ansible.builtin.tempfile:
+        state: directory
+      delegate_to: localhost
+      run_once: true
+      check_mode: false
+      register: tempdir_result
+      changed_when: false
+
+    - name: Read and process each Jinja2 file
+      delegate_to: localhost
+      run_once: true
+      block:
+        - name: Read each Jinja2 file
+          ansible.builtin.slurp:
+            src: "{{ item.path }}"
+          register: file_contents
+          with_items: "{{ j2_files.files }}"
+          no_log: true
+
+        - name: Write the processed content to the local destination directory
+          ansible.builtin.copy:
+            content: "{{ (result.content | b64decode) | prepare_uci_imported_config }}"
+            dest: "{{ tempdir_result.path }}/{{ result.item.path | basename }}"
+            mode: '0644'
+          check_mode: false
+          no_log: true
+          changed_when: false
+          loop: "{{ file_contents.results }}"
+          loop_control:
+            loop_var: result
+
+    - name: Get Diff and compare with remote files
+      ansible.builtin.template: # noqa risky-file-permissions
+        src: "{{ tempdir_result.path }}/{{ item | basename }}"
+        dest: "/etc/config/{{ item | basename | regex_replace('_config\\.j2$', '') }}"
+      check_mode: true
+      diff: true
+      loop: "{{ j2_files.files | map(attribute='path') | list }}"
+      delegate_to: "{{ inventory_hostname }}"
+
+- name: Check if this is the first run
+  ansible.builtin.stat:
+    path: /etc/ansible_first_run_complete
+  register: first_run_check
+
+- name: Apply Configs
+  tags: apply
+  when: not ansible_check_mode
+  block:
+    - name: Ensures temporary config dir exists
+      ansible.builtin.file:
+        path: "/tmp/config"
+        state: directory
+        mode: '0755'
+
+    # If it is the first run, it copies all the config files into the config directory and reboots openwrt
+    # as loading the one by one will most likly crash some services because of dependencies
+    - name: Copy Configs to /etc/config (first run only)
+      when: not first_run_check.stat.exists
+      ansible.builtin.template: # noqa risky-file-permissions
+        src: "{{ tempdir_result.path }}/{{ item | basename }}"
+        dest: "/etc/config/{{ item | basename | regex_replace('_config\\.j2$', '') }}"
+      loop: "{{ j2_files.files | map(attribute='path') | list }}"
+
+    # Load the configuration during runtime via uci.
+    - name: Load Config (subsequent runs)
+      when: first_run_check.stat.exists
+      ansible.builtin.include_tasks: load-config.yml
+      loop: "{{ lookup('fileglob', 'templates/*.j2', wantlist=true) }}"
+
+- name: Tailscale configuration
+  tags: tailscale
+  when: ansible_facts['tailscale0'] is defined
+  block:
+    - name: Set advertised routes
+      tags: routes
+      ansible.builtin.set_fact:
+        advertise_routes: "{{ networks
+                  | selectattr('routes_advertised', 'defined')
+                  | selectattr('routes_advertised', 'equalto', true)
+                  | map(attribute='gateway_address')
+                  | map('ansible.utils.ipmath', '-1')
+                  | zip(networks
+                      | selectattr('routes_advertised', 'defined')
+                      | selectattr('routes_advertised', 'equalto', true)
+                      | map(attribute='mask'))
+                  | map('join', '/')
+                  | map('ansible.utils.ipaddr', 'net')
+                  | join(',') }}"
+
+    # Determine the Tailscale version to find out, whether to use the --stateful-filtering flag
+    - name: Get Tailscale version
+      tags: version
+      become: true
+      ansible.builtin.command:
+        cmd: "tailscale --version"
+      register: tailscale_version_raw
+      changed_when: false
+      check_mode: false
+
+    - name: Extract and compare Tailscale version
+      tags: version
+      ansible.builtin.set_fact:
+        tailscale_version: "{{ tailscale_version_raw.stdout_lines[0] | regex_search('([0-9]+\\.[0-9]+\\.[0-9]+)') }}"
+      changed_when: false
+
+    - name: Set fact for stateful filtering based on Tailscale version
+      tags: version
+      ansible.builtin.set_fact:
+        stateful_filtering: "--stateful-filtering=false"
+      when: "'1.66.0' is version(tailscale_version, '<=', version_type='semver')"
+
+    - name: Set hostname for tailscale
+      ansible.builtin.set_fact:
+        tailscale_hostname: "{{ inventory_hostname }}"
+
+    - name: Set the command to be executed
+      tags: version, routes
+      ansible.builtin.set_fact:
+        tailscale_command: >-
+          tailscale set --hostname={{ tailscale_hostname }}
+          --accept-routes
+          {% if stateful_filtering is defined %}
+          {{ stateful_filtering }}
+          {% endif %}
+          --advertise-routes={{ advertise_routes }}
+          --accept-dns=false
+          --snat-subnet-routes=false
+
+    - name: Update tailscale hostname and advertise routes
+      tags: routes
+      become: true
+      ansible.builtin.command:
+        cmd: "{{ tailscale_command }}"
+      changed_when: false
+
+- name: Generate hashed password with fixed salt
+  ansible.builtin.command: |
+    python3 -c "import crypt; print(crypt.crypt('{{ openwrt_root_password }}', '$1$fixedsalt'))"
+  register: hashed_password
+  check_mode: false
+  tags: password
+  changed_when: false
+
+- name: Change root password
+  ansible.builtin.user:
+    name: root
+    password: "{{ hashed_password.stdout.strip() }}"
+  become: true
+  become_user: root
+  tags: password
+
+- name: Add lines to /etc/sysupgrade.conf in order to persist accross reboots and upgrades.
+  ansible.builtin.lineinfile:
+    path: /etc/sysupgrade.conf
+    line: "{{ item }}"
+    state: present
+  become: true
+  loop:
+    - /etc/sysctl.d/15-arp-cache-size.conf
+    - /etc/sysctl.d/20-netfilter-max-connections.conf
+    - /etc/uci-defaults/70-rootpt-resize
+    - /etc/uci-defaults/80-rootfs-resize
+    - /etc/uci-defaults/98-tailscale-setsleep
+    - /etc/rootpt-resize
+    - /etc/rootfs-resize
+    - /etc/ansible_first_run_complete
+    - /etc/resolv.conf
+    - /etc/telegraf.conf
+    - /etc/tailnet-joined
+    - /usr/bin/wan-failover.sh
+    - /etc/init.d/wan_failover
+    - /etc/rc.d/S95wan_failover
+
+- name: Create first run complete file
+  when: not first_run_check.stat.exists
+  ansible.builtin.file:
+    path: /etc/ansible_first_run_complete
+    state: touch
+    mode: '0644'
+  notify: Reboot OpenWRT
+
+- name: Force handlers to run # Trigger first-run-reboot
+  ansible.builtin.meta: flush_handlers

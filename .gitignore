@@ -1,0 +1,5 @@
+.env
+*.pem
+.ansible
+
+filter_plugins/__pycache__

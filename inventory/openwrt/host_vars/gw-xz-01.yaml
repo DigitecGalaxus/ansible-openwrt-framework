@@ -1,0 +1,79 @@
+networks:
+- alias: internal
+  interface: eth2
+  vlan: 10
+  routes_advertised: true
+  gateway_address: 172.20.8.1
+  mask: 255.255.248.0
+  name_server: 1.1.1.1
+  domain_name: intranet.domain
+  netboot_server: 172.20.8.7
+  conditional_dns: "{{ forwarding_dns_domains }}"
+  range:
+    start: 256
+    limit: 1790
+
+- alias: office
+  interface: eth2
+  vlan: 20
+  routes_advertised: true
+  gateway_address: 172.20.16.1
+  mask: 255.255.248.0
+  name_server: 1.1.1.1
+  domain_name: intranet.domain
+  conditional_dns: "{{ forwarding_dns_domains }}"
+  has_access_to:
+    - office2
+  range:
+    start: 256
+    limit: 1790
+
+- alias: office2
+  interface: eth2
+  vlan: 30
+  routes_advertised: true
+  gateway_address: 172.20.24.1
+  mask: 255.255.248.0
+  name_server: 1.1.1.1
+  domain_name: intranet.domain
+  conditional_dns: "{{ forwarding_dns_domains }}"
+  has_access_to:
+    - office
+  range:
+    start: 256
+    limit: 1790
+  
+- alias: isolated
+  interface: eth2
+  vlan: 99
+  gateway_address: 192.168.224.1
+  mask: 255.255.255.0
+  name_server: 1.1.1.1
+  domain_name: isolated.local
+  internet_access: false
+  range:
+    start: 10
+    limit: 240
+
+static_ips:
+- name: hv-xz-01
+  mac: 00:11:22:33:aa:bb
+  ip: 172.20.8.10
+  net: internal
+
+- name: cs-xz-01
+  mac: 12:34:45:78:9a:bc
+  ip: 172.20.8.7
+  net: internal
+
+
+# Configure static WAN interfaces here. These are dummy IPs
+static_wan_interfaces:
+  wan:
+    device: 'eth0'
+    proto: 'static'
+    ipaddr: '32.12.225.22' 
+    netmask: '255.255.255.252'
+    gateway: '32.12.225.21'
+    broadcast: '32.12.225.23'
+    metric: '10'

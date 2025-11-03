@@ -1,0 +1,22 @@
+package system
+
+config system
+	option hostname '{{ inventory_hostname }}'
+	option timezone 'CET-1CEST,M3.5.0,M10.5.0/3'
+	option ttylogin '0'
+	option log_size '64'
+	option urandom_seed '0'
+	option zonename 'Europe/Zurich'
+	option log_proto 'udp'
+	option conloglevel '8'
+	option cronloglevel '5'
+	option log_file '/var/log/system.log'
+
+config timeserver 'ntp'
+	list server '0.ch.pool.ntp.org'
+	list server '1.ch.pool.ntp.org'
+	list server '2.ch.pool.ntp.org'
+	list server '3.ch.pool.ntp.org'
+{% if ntp is defined and ntp.enable_server is defined %}
+	option enable_server '{{ ntp.enable_server }}'
+{% endif %}
