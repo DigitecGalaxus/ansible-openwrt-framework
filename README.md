@@ -1,8 +1,10 @@
 # Introduction
 
-This repository provides parts of the tooling to deploy and manage a **mesh overlay network** at scale. The solution consists of three core components: **[Tailscale](https://github.com/tailscale/tailscale)** as the client and tunnel interface, **[Headscale](https://github.com/juanfont/headscale)** as the self-hosted control plane, and **[OpenWRT](https://github.com/openwrt/openwrt)** as the router operating system.
+**This repository focuses specifically on configuring OpenWRT routers at scale**, addressing the gap we found in existing solutions for flexibly managing dozens or hundreds of OpenWRT devices.
 
-The network creates **secure, encrypted WireGuard tunnels** between distributed OpenWRT routers using **direct peer-to-peer connections** with automatic NAT traversal and fallback relay servers. This architecture eliminates central bottlenecks and enables high-throughput, low-latency communication between sites. The **routing is fully automated**—each router automatically advertises its local subnets to the mesh network, so devices across different physical locations can communicate without manual route configuration.
+It is part of our **mesh overlay network**. The solution consists of three core components: **[Tailscale](https://github.com/tailscale/tailscale)** as the client and tunnel interface, **[Headscale](https://github.com/juanfont/headscale)** as the self-hosted control plane, and **[OpenWRT](https://github.com/openwrt/openwrt)** as the router operating system. Both Tailscale and Headscale are well-documented and straightforward to deploy—their upstream projects provide excellent guidance for deployment and configuration.
+
+This overlay network creates **secure, encrypted WireGuard tunnels** between distributed OpenWRT routers using **direct peer-to-peer connections** with automatic NAT traversal and fallback relay servers. This architecture eliminates central bottlenecks and enables high-throughput, low-latency communication between sites. The **routing is fully automated**—each router automatically advertises its local subnets to the mesh network, so devices across different physical locations can communicate without manual route configuration.
 
 Key advantages of this architecture:
 - **Security**: End-to-end encrypted WireGuard tunnels with centralized access control
@@ -11,8 +13,6 @@ Key advantages of this architecture:
 - **Cost**: No per-device licensing fees, open-source components throughout
 
 This is particularly useful for distributed infrastructure and multicloud setups where traditional VPN solutions become complex, expensive, and difficult to manage.
-
-Both Tailscale and Headscale are well-documented and straightforward to deploy—their upstream projects provide excellent guidance for deployment and configuration. **This repository focuses specifically on configuring OpenWRT routers at scale**, addressing the gap we found in existing solutions for flexibly managing dozens or hundreds of OpenWRT devices.
 
 ## Configuration Management Architecture
 
