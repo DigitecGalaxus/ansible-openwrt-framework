@@ -20,7 +20,7 @@ info: FORCE
 	@ansible all --list-hosts -i inventory/openwrt/hosts.ini
 	@echo "\n  Tags of the Roles and conditions (if any)"
 	@grep 'role:' playbooks/openwrt/playbook.yaml | \
-	sed -nE "s/.*tags: '([^']*)'(, when: ([^}]*))?.*/\1 \3/p" | \
+	sed -nE "s/.*tags: '?([^',} ]*)'?(, when: ([^}]*))?.*/\1 \3/p" | \
 	sed 's/ \([^ ]\)/\t\t\twhen: \1/' | \
 	sed 's/^/    /'
 

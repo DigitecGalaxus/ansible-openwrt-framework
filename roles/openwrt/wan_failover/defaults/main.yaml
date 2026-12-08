@@ -1,0 +1,5 @@
+---
+# Interface whose default route carries traffic normally (lowest metric in static_wan_interfaces).
+wan_failover_primary_interface: eth0
+# Interface the script fails over to when the primary cannot reach the internet.
+wan_failover_backup_interface: eth1

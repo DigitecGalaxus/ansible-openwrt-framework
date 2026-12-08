@@ -1,12 +1,126 @@
-# Assert that variales do not have values that are invalid in the openwrt config
-
-- name: Validate that 'name' contains no spaces
+---
+# Solution taken from https://github.com/ansible/ansible/issues/18782, we want to make sure that if we misconfigure a gateway such that it is no longer reachable, we don't continue with other gateways to break as little as possible.
+- name: Ensure that if a host is unreachable, the playbook stops
   ansible.builtin.assert:
-    that: "' ' not in item.name"
-    msg: "The name '{{ item.name }}' contains a space, which is not allowed."
-  loop: "{{ static_ips }}"
-  check_mode: false # Run in diff mode too
+    that:
+      - ansible_play_hosts == ansible_play_hosts_all
 
+- name: Validate that no static IP 'name' contains a space
+  ansible.builtin.assert:
+    that:
+      - "' ' not in item.name"
+    msg: "The static IP name '{{ item.name }}' contains a space, which is not allowed."
+  loop: "{{ static_ips }}"
+  check_mode: false
+
+- name: Validate that no network 'alias' contains a space or hyphen
+  ansible.builtin.assert:
+    that:
+      - "' ' not in item.alias"
+      - "'-' not in item.alias"
+    msg: "The network alias '{{ item.alias }}' contains a space or hyphen, which is not allowed."
+  loop: "{{ networks }}"
+  check_mode: false
+
+# The firewall checks use config_firewall and config_firewall_files from roles/openwrt/config/defaults/main.yml,
+# which the config role later in the same play exposes to this role.
+- name: Validate that each firewall file defines only the variable firewall_<file name>
+  tags: [diff, apply]
+  ansible.builtin.assert:
+    that:
+      - content is mapping
+      - content.keys() | list == ['firewall_' ~ (item | basename | splitext | first)]
+    msg: >-
+      {{ item }} must define exactly one variable, firewall_{{ item | basename | splitext | first }}, and nothing else;
+      it defines {{ content.keys() | list if content is mapping else 'none' }}.
+  vars:
+    content: "{{ lookup('ansible.builtin.file', item) | from_yaml }}"
+  loop: "{{ config_firewall_files }}"
+  check_mode: false
+
+- name: Validate that each firewall variable is named after a network and has only known keys
+  tags: [diff, apply]
+  ansible.builtin.assert:
+    that:
+      - item.key in networks | map(attribute='alias')
+      - item.value is mapping and item.value.keys() | difference(['inbound_rules', 'internet_access']) | length == 0
+      - item.value.inbound_rules is not defined or (item.value.inbound_rules is not string and item.value.inbound_rules is not mapping)
+      - item.value.internet_access is not defined or item.value.internet_access is boolean or (item.value.internet_access is not string and item.value.internet_access is not mapping)
+    msg: >-
+      firewall_{{ item.key }}: the name must be firewall_ followed by a network alias of this gateway, the value a mapping with only
+      inbound_rules (a list) and internet_access (true, false or a list of rules).
+  loop: "{{ config_firewall | dict2items }}"
+  check_mode: false
+
+- name: Validate the inbound firewall rules
+  tags: [diff, apply]
+  ansible.builtin.assert:
+    that:
+      - item.1 is mapping
+      - item.1.sources is defined and item.1.sources is not string and item.1.sources | length > 0
+      - item.1.sources | difference(networks | map(attribute='alias') + ['tailscale', '*']) | length == 0
+      - item.1.sources == ['*'] or '*' not in item.1.sources
+      - item.1.sources != ['*'] or not item.1.logging | default(false)
+      - item.0.key not in item.1.sources
+      - protocols | difference(['all', 'tcp', 'udp', 'icmp']) | length == 0
+      - protocols == ['all'] or 'all' not in protocols
+      - item.1.destination_ports is not defined or (item.1.destination_ports is not string and protocols | difference(['tcp', 'udp']) | length == 0)
+      - item.1.source_addresses is not defined or (item.1.source_addresses is not string and item.1.source_addresses | reject('match', '^\d+\.\d+\.\d+\.\d+(/\d+)?$') | length == 0)
+      - item.1.destination_addresses is not defined or (item.1.destination_addresses is not string and item.1.destination_addresses | reject('match', '^\d+\.\d+\.\d+\.\d+(/\d+)?$') | length == 0)
+    msg: >-
+      Inbound rule of {{ item.0.key }}: {{ item.1 }}. sources must be a list of tailscale or other networks of this gateway, or only "*" (any zone,
+      without logging); protocol one or more of all, tcp, udp, icmp; destination_ports a list that needs protocol tcp and/or udp; source_addresses
+      and destination_addresses lists of IPv4 addresses or CIDRs.
+  vars:
+    protocols: "{{ [item.1.protocol | default('all')] | flatten | map('lower') | list }}"
+  loop: "{{ config_firewall | dict2items | subelements('value.inbound_rules', skip_missing=true) }}"
+  check_mode: false
+
+- name: Validate the internet access rules
+  tags: [diff, apply]
+  ansible.builtin.assert:
+    that:
+      - item.1 is mapping
+      - item.1.keys() | difference(['name', 'protocol', 'destination_ports', 'destination_addresses']) | length == 0
+      - protocols | difference(['all', 'tcp', 'udp', 'icmp']) | length == 0
+      - protocols == ['all'] or 'all' not in protocols
+      - item.1.destination_ports is not defined or (item.1.destination_ports is not string and protocols | difference(['tcp', 'udp']) | length == 0)
+      - item.1.destination_addresses is not defined or (item.1.destination_addresses is not string and item.1.destination_addresses | reject('match', '^\d+\.\d+\.\d+\.\d+(/\d+)?$') | length == 0)
+    msg: >-
+      Internet access rule of {{ item.0.key }}: {{ item.1 }}. Allowed are name, protocol (one or more of all, tcp, udp, icmp), destination_ports
+      (a list, needs protocol tcp and/or udp) and destination_addresses (a list of IPv4 addresses or CIDRs).
+  vars:
+    protocols: "{{ [item.1.protocol | default('all')] | flatten | map('lower') | list }}"
+  loop: "{{ config_firewall | dict2items | rejectattr('value.internet_access', 'undefined') | rejectattr('value.internet_access', 'boolean') | subelements('value.internet_access') }}"
+  check_mode: false
+
+- name: Validate that every advertised network accepts connections from tailscale
+  tags: [diff, apply]
+  ansible.builtin.assert:
+    that:
+      - (config_firewall[item.alias] | default({})).inbound_rules | default([]) | selectattr('sources', 'contains', 'tailscale') | list | length > 0
+    msg: >-
+      {{ item.alias }} has routes_advertised: true, but firewall_{{ item.alias }} has no inbound rule with source tailscale. Add one in
+      firewall/{{ item.alias }}.yaml of the gateway's host_vars or group_vars folder, or set routes_advertised: false.
+  loop: "{{ networks | selectattr('routes_advertised', 'defined') | selectattr('routes_advertised') }}"
+  loop_control:
+    label: "{{ item.alias }}"
+  check_mode: false
+
+# Assert that every MAC is colon-separated. dnsmasq parses dhcp-host tokens
+# positionally: a malformed MAC is silently read as a hostname, which then
+# fails with "DHCP host has multiple names" and takes down the whole instance.
+- name: Validate MAC address format in static_ips
+  ansible.builtin.assert:
+    that: "static_ips | map(attribute='mac') | reject('match', '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$') | list | length == 0"
+    msg: >
+      Malformed MAC addresses found in static_ips (expected aa:bb:cc:dd:ee:ff):
+      {% for item in static_ips if item.mac is not match('^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$') %}
+      - {{ item.mac }} ({{ item.name }})
+      {% endfor %}
+  check_mode: false # Run it in diff mode too
+
+# Assert that we have no duplicate static dhcp leases
 - name: Validate no duplicate MAC addresses in static_ips
   ansible.builtin.assert:
     that: "static_ips | map(attribute='mac') | list | length == static_ips | map(attribute='mac') | unique | list | length"
@@ -29,4 +143,4 @@
       - {{ ip }} used by: {{ items | map(attribute='name') | join(', ') }}
       {% endif %}
       {% endfor %}
-  check_mode: false # Run in diff mode too
+  check_mode: false # Run it in diff mode too

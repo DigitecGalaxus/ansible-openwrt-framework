@@ -1,0 +1,2 @@
+firewall_isolated:
+  internet_access: false

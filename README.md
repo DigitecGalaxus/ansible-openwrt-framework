@@ -38,7 +38,7 @@ By combining Tailscale's ease of use, Headscale's self-hosted control plane, and
 ## Roles
 ### Pretasks
 
-In the Role Pretasks we make sure, that there are no invalid values set in the host- and groups vars that are not supported by the OpenWRT config or your generate a conflict when starting the services on OpenWRT (like duplicated static ips)
+In the Role Pretasks we make sure, that there are no invalid values set in the host- and groups vars that are not supported by the OpenWRT config or your generate a conflict when starting the services on OpenWRT (like duplicated static ips). It also rejects malformed MAC addresses in `static_ips`, which dnsmasq would otherwise read as a hostname and fail on.
 
 ### Config
 
@@ -50,11 +50,22 @@ During a ansible run every jinja2 file in the templates folder will by applied u
 As the first run on a clean/empty OpenWRT Gateway will make many config changes and some settings affect multiple packages (e.g. new interfaces --> dhcp, network, firewall ) we check if it's the first run by checking if there is a "ansible_first_run_complete" file.
 If not, the config files will only be copied into the config directory, but not loaded. After the last config was copied, the system reboots to load all the config files at once.
 
+On later runs the rendered configs go to `/etc/config-staging/` and are imported when they changed or when the live config drifted from them, for example after a manual change on the router.
+
+Access between networks is defined per network in firewall files (`firewall/<network alias>.yaml` in the host or group vars folder): which other networks or Tailscale may connect into a network, and what it may reach on the internet. The role validates these files before it writes any config. Format and examples: [roles/openwrt/config/README.md](roles/openwrt/config/README.md). How the configs are diffed: [roles/openwrt/config/tasks/README.md](roles/openwrt/config/tasks/README.md).
+
+DNS: each network uses the plain-DNS resolver of its `dns_profile` (default `default_dns_profile`, both in `group_vars/all`). The router also runs one local DNS-over-HTTPS stub (https-dns-proxy) per entry in `doh_stubs`. The stubs are ready to use, but not in use: dnsmasq does not forward to them.
+
 ### wan_failover
 
 This role adds our own wan failover logic as service on OpenWRT
 Normally you would use [MWAN3](https://openwrt.org/docs/guide-user/network/wan/multiwan/mwan3) as WAN failover service on OpenWRT. But we had some compatibility problems together with tailscale.
 The wan_failover script checks if it can access the internet via the two wan interfaces and switches the wan interface by deleting and adding route table entries if the "main" interface is considered offline.
+The primary and backup interfaces default to `eth0` and `eth1` (`wan_failover_primary_interface`, `wan_failover_backup_interface`). After a switch the script waits until a bootstrap DNS server answers and restarts https-dns-proxy, so the DoH stubs resolve over the new uplink.
+
+## Usage
+
+Install the collections with `ansible-galaxy collection install -r requirements.yml`, copy `.env.example` to `.env` and fill in the secrets. Then `make diff limit=<host>` shows the changes and `make run limit=<host>` applies them; `tags=<tag>` limits the roles, and `make info` lists hosts and tags.
 
 
 # Contribute

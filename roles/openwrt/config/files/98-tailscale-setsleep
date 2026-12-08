@@ -8,4 +8,8 @@ then
     sed -i "/start_service() {/a if ! ping -c 1 8.8.8.8 &> /dev/null; then echo 'No Internet. Waiting 10 seconds before starting tailscale'; sleep 10; fi;" /etc/init.d/tailscale
 fi
 
+if grep -q "^sleep 10$" /etc/init.d/tailscale
+then
+    sed -i "/^sleep 10$/d" /etc/init.d/tailscale
+fi
 exit 1 # Note: exit 1 is here to retain the script; exit 0 would delete it on a successful run (oneshot).

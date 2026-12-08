@@ -1,11 +1,5 @@
 ---
-# Solution taken from https://github.com/ansible/ansible/issues/18782, we want to make sure that if we misconfigure a gateway such that it is no longer reachable, we don't continue with other gateways to break as little as possible.
-- name: Ensure that if a host is unreachable, the playbook stops
-  ansible.builtin.assert:
-    that:
-      - ansible_play_hosts == ansible_play_hosts_all
-
-# This will install startup scripts; see https://openwrt.org/docs/guide-developer/uci-defaults.
+# This will install scripts different things; see https://openwrt.org/docs/guide-developer/uci-defaults.
 - name: Copy uci-default scripts to OpenWRT
   ansible.builtin.copy:
     src: "{{ item.src }}"
@@ -17,7 +11,7 @@
   loop:
     - { src: '70-rootpt-resize', dest: '/etc/uci-defaults/70-rootpt-resize' } # Resize partition https://openwrt.org/docs/guide-user/advanced/expand_root
     - { src: '80-rootfs-resize', dest: '/etc/uci-defaults/80-rootfs-resize' } # Resize filesystem https://openwrt.org/docs/guide-user/advanced/expand_root
-    - { src: '98-tailscale-setsleep', dest: '/etc/uci-defaults/98-tailscale-setsleep' } # Delay start of tailscale due to network readiness.
+    - { src: '98-tailscale-setsleep', dest: '/etc/uci-defaults/98-tailscale-setsleep' } # Delay start of tailscale due to network readyness.
 
 - name: Copy sysctl configuration files to OpenWRT
   ansible.builtin.copy:
@@ -33,13 +27,28 @@
     # This will set maximum number of tcp connections to prevent connection drops that are logged like this: nf_conntrack: table full, dropping packet
     - { src: '20-netfilter-max-connections.conf', dest: '/etc/sysctl.d/20-netfilter-max-connections.conf' }
 
+- name: Write resolv.conf
+  become: true
+  ansible.builtin.copy:
+    content: "nameserver 1.1.1.1"
+    dest: /etc/resolv.conf
+    owner: root
+    group: root
+    mode: '0644'
+    attributes: i
+
+- name: Check if this is the first run
+  ansible.builtin.stat:
+    path: /etc/ansible_first_run_complete
+  register: first_run_check
+
 - name: Diff Configs
   tags: diff
   when: ansible_check_mode or not ansible_check_mode
   block:
-    - name: Find all .j2 files in the templates folder
+    - name: Find all config .j2 files in the templates folder
       ansible.builtin.find:
-        patterns: '*.j2'
+        patterns: '*_config.j2'
         paths: "{{ playbook_dir }}/../../roles/openwrt/config/templates"
       register: j2_files
       run_once: true
@@ -64,7 +73,6 @@
           register: file_contents
           with_items: "{{ j2_files.files }}"
           no_log: true
-
         - name: Write the processed content to the local destination directory
           ansible.builtin.copy:
             content: "{{ (result.content | b64decode) | prepare_uci_imported_config }}"
@@ -78,31 +86,24 @@
             loop_var: result
 
     - name: Get Diff and compare with remote files
-      ansible.builtin.template: # noqa risky-file-permissions
-        src: "{{ tempdir_result.path }}/{{ item | basename }}"
+      ansible.builtin.copy: # noqa risky-file-permissions
+        content: "{{ lookup('ansible.builtin.template', tempdir_result.path ~ '/' ~ item | basename) | uci_section_spacing }}"
         dest: "/etc/config/{{ item | basename | regex_replace('_config\\.j2$', '') }}"
       check_mode: true
       diff: true
       loop: "{{ j2_files.files | map(attribute='path') | list }}"
       delegate_to: "{{ inventory_hostname }}"
 
-- name: Check if this is the first run
-  ansible.builtin.stat:
-    path: /etc/ansible_first_run_complete
-  register: first_run_check
-
 - name: Apply Configs
   tags: apply
   when: not ansible_check_mode
   block:
-    - name: Ensures temporary config dir exists
+    - name: Ensures config staging dir exists
       ansible.builtin.file:
-        path: "/tmp/config"
+        path: "/etc/config-staging"
         state: directory
         mode: '0755'
 
-    # If it is the first run, it copies all the config files into the config directory and reboots openwrt
-    # as loading the one by one will most likly crash some services because of dependencies
     - name: Copy Configs to /etc/config (first run only)
       when: not first_run_check.stat.exists
       ansible.builtin.template: # noqa risky-file-permissions
@@ -110,11 +111,18 @@
         dest: "/etc/config/{{ item | basename | regex_replace('_config\\.j2$', '') }}"
       loop: "{{ j2_files.files | map(attribute='path') | list }}"
 
-    # Load the configuration during runtime via uci.
     - name: Load Config (subsequent runs)
       when: first_run_check.stat.exists
       ansible.builtin.include_tasks: load-config.yml
-      loop: "{{ lookup('fileglob', 'templates/*.j2', wantlist=true) }}"
+      loop: "{{ lookup('fileglob', 'templates/*_config.j2', wantlist=true) }}"
+
+- name: Enable and start https-dns-proxy
+  become: true
+  ansible.builtin.service:
+    name: https-dns-proxy
+    state: started
+    enabled: true
+  tags: [apply]
 
 - name: Tailscale configuration
   tags: tailscale
@@ -157,7 +165,6 @@
       ansible.builtin.set_fact:
         stateful_filtering: "--stateful-filtering=false"
       when: "'1.66.0' is version(tailscale_version, '<=', version_type='semver')"
-
     - name: Set hostname for tailscale
       ansible.builtin.set_fact:
         tailscale_hostname: "{{ inventory_hostname }}"
@@ -175,6 +182,11 @@
           --accept-dns=false
           --snat-subnet-routes=false
 
+    - name: Debug print the command
+      tags: version,tailscale
+      ansible.builtin.debug:
+        msg: "The command to be executed is: {{ tailscale_command }}"
+
     - name: Update tailscale hostname and advertise routes
       tags: routes
       become: true
@@ -182,18 +194,17 @@
         cmd: "{{ tailscale_command }}"
       changed_when: false
 
+# Use a fixed salt for the password
 - name: Generate hashed password with fixed salt
-  ansible.builtin.command: |
-    python3 -c "import crypt; print(crypt.crypt('{{ openwrt_root_password }}', '$1$fixedsalt'))"
-  register: hashed_password
+  ansible.builtin.set_fact:
+    hashed_password: "{{ openwrt_root_password | password_hash('md5', 'fixedsal') }}"
   check_mode: false
   tags: password
-  changed_when: false
 
 - name: Change root password
   ansible.builtin.user:
     name: root
-    password: "{{ hashed_password.stdout.strip() }}"
+    password: "{{ hashed_password }}"
   become: true
   become_user: root
   tags: password
@@ -213,8 +224,8 @@
     - /etc/rootpt-resize
     - /etc/rootfs-resize
     - /etc/ansible_first_run_complete
+    - /etc/config-staging/*
     - /etc/resolv.conf
-    - /etc/telegraf.conf
     - /etc/tailnet-joined
     - /usr/bin/wan-failover.sh
     - /etc/init.d/wan_failover

@@ -1,0 +1,6 @@
+firewall_office:
+  inbound_rules:
+    - sources:
+        - tailscale
+    - sources:
+        - office2
