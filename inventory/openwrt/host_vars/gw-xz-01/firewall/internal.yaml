@@ -1,0 +1,6 @@
+# Firewall rules of network internal: the connections other networks may open into it (inbound_rules)
+# and its access to the internet (internet_access, default true). Format: roles/openwrt/config/README.md
+firewall_internal:
+  inbound_rules:
+    - sources:
+        - tailscale  # other sites, cloud and remote access; filtered by the Headscale ACL

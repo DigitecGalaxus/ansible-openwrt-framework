@@ -79,3 +79,9 @@ config interface 'tailscale'
 	option proto 'none'
 	option device 'tailscale0'
 
+{% if additional_network_config is defined %}
+{{ additional_network_config }}
+{% endif %}
+{% if additional_interfaces is defined %}
+{{ additional_interfaces }}
+{% endif %}

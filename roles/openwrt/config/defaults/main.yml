@@ -1,0 +1,17 @@
+---
+# Firewall rules, one variable per network: firewall_<network alias>, each in its own file
+# inventory/openwrt/{host_vars/<host>,group_vars/<group>}/firewall/<network alias>.yaml.
+# Format: roles/openwrt/config/README.md
+config_firewall_variables: "{{ query('ansible.builtin.varnames', '^firewall_') | sort }}"
+
+# The firewall files of this gateway's host_vars folder and of its groups' folders, to check that each defines firewall_<file name>.
+# Only existing folders go to fileglob, which warns about missing ones.
+config_firewall_files: >-
+  {{ query('ansible.builtin.fileglob',
+           *(([inventory_dir ~ '/host_vars/' ~ inventory_hostname] + [inventory_dir ~ '/group_vars/'] | product(group_names) | map('join') | list)
+             | product(['/firewall']) | map('join') | select('directory') | product(['/*.yaml']) | map('join'))) | sort }}
+
+# { <network alias>: { inbound_rules: [...], internet_access: true | false | [...] } }
+config_firewall: >-
+  {{ dict(config_firewall_variables | map('regex_replace', '^firewall_', '')
+          | zip(query('ansible.builtin.vars', *config_firewall_variables) | map('default', {}, true))) }}

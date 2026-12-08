@@ -1,0 +1,43 @@
+---
+- name: "Copy Configs to staging {{ item }}"
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "/etc/config-staging/{{ item | basename | regex_replace('_config\\.j2$', '') }}"
+    mode: '0644'
+    force: true
+  register: copy_config
+
+- name: "Detect drift between staging and live for {{ item }}"
+  ansible.builtin.shell: |
+    set -e
+    name="{{ item | basename | regex_replace('_config\\.j2$', '') }}"
+    norm() { grep -vE '^[[:space:]]*package[[:space:]]' "$1" | sed 's/[[:space:]]*#.*$//' | sed 's/[[:space:]]*$//' | sed '/^[[:space:]]*$/d'; }
+    if [ ! -f "/etc/config/$name" ]; then echo "changed"; exit 0; fi
+    if [ "$(norm "/etc/config-staging/$name" | md5sum)" = "$(norm "/etc/config/$name" | md5sum)" ]; then echo "ok"; else echo "changed"; fi
+  register: drift_check
+  changed_when: false
+  check_mode: false
+
+- name: Load-config
+  when: copy_config.changed or drift_check.stdout == "changed"
+  block:
+    - name: "Import changes: {{ item }}"
+      ansible.builtin.command:
+        cmd: "uci -f /etc/config-staging/{{ item | basename | regex_replace('_config\\.j2$', '') }} import"
+      register: uci_import
+      changed_when: uci_import.stdout == ""
+      failed_when: uci_import.stdout is search("Parse error")
+
+    - name: Reload config # noqa: no-handler
+      ansible.builtin.command:
+        cmd: "reload_config"
+      changed_when: false
+      when: uci_import.changed
+
+    - name: Restart firewall # noqa: no-handler
+      ansible.builtin.command:
+        cmd: /etc/init.d/firewall restart
+      changed_when: false
+      when:
+        - uci_import.changed
+        - item is search("firewall")

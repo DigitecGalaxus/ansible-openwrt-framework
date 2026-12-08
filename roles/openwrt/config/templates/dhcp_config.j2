@@ -5,6 +5,7 @@ config dnsmasq '{{ network.alias }}_dns'
 	option domainneeded '1'
 	option localise_queries '1'
 	option rebind_protection '0'
+	option local '/{{ network.alias }}.{{ local_domain }}/'
 	option domain '{{ network.domain_name }}'
 	option expandhosts '1'
 	option cachesize '1000'
@@ -26,7 +27,7 @@ config dnsmasq '{{ network.alias }}_dns'
 {% for whitelist_entry in adblock_whitelist %}
 	list server '/{{ whitelist_entry }}/1.1.1.1'
 {% endfor %}
-	list server '{{ network.name_server }}'
+	list server '{{ dns_resolvers[network.dns_profile | default(default_dns_profile)] }}'
 	option noresolv '1'
 	list interface '{{ network.alias }}'
 {% if network.alias != "internal" %}
@@ -43,7 +44,14 @@ config dhcp '{{ network.alias }}'
 	option listen_address '{{ network.gateway_address }}'
 {% endif %}
 	list dhcp_option '3,{{ network.gateway_address }}'
+{% if network.range.dns is defined %}
+	list dhcp_option '6,{{ network.range.dns }}'
+{% else %}
 	list dhcp_option '6,{{ network.gateway_address }}'
+{% endif %}
+{% if network.domain_name is defined %}
+	list dhcp_option '15,{{ network.domain_name }}'
+{% endif %}
 {% if ntp is defined and ntp.enable_server is defined and ntp.enable_server == 1 %}
 	list dhcp_option '42,{{ network.gateway_address }}'
 {% endif %}

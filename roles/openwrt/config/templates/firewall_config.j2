@@ -14,20 +14,6 @@ config zone
 	option forward 'ACCEPT'
 	list network '{{ network.alias}}'
 
-{% if network.internet_access is not defined or (network.internet_access is defined and network.internet_access) %}
-config forwarding
-	option src '{{ network.alias}}'
-	option dest 'wan'
-{% endif %}
-
-{% if network.has_access_to is defined %}
-{% for access in network.has_access_to %}
-config forwarding
-	option src '{{ network.alias }}'
-	option dest '{{ access }}'
-
-{% endfor %}
-{% endif %}
 {% endfor -%}
 
 config zone
@@ -58,10 +44,6 @@ config zone
 
 {% for network in networks %}
 {% if network.routes_advertised is defined and network.routes_advertised %}
-config forwarding
-	option src 'tailscale'
-	option dest '{{ network.alias }}'
-
 config forwarding
 	option src '{{ network.alias }}'
 	option dest 'tailscale'
@@ -108,6 +90,68 @@ config rule
 	option dest_port '80 443'
 	option target 'DROP'
 
+{% macro accept_rule(rule, source, dest, device) %}
+config rule
+	option name '{{ rule.name | default(source ~ "-to-" ~ dest) }}'
+	option src '{{ source }}'
+	option dest '{{ dest }}'
+{% if rule.logging | default(false) %}
+	option device '{{ device }}'
+	option direction 'out'
+{% endif %}
+	option proto '{{ [rule.protocol | default('all')] | flatten | map('lower') | join(" ") }}'
+{% for address in rule.source_addresses | default([]) %}
+	list src_ip '{{ address }}'
+{% endfor %}
+{% for address in rule.destination_addresses | default([]) %}
+	list dest_ip '{{ address }}'
+{% endfor %}
+{% if rule.destination_ports is defined %}
+	option dest_port '{{ rule.destination_ports | join(" ") }}'
+{% endif %}
+	option target 'ACCEPT'
+{% if rule.logging | default(false) %}
+	option log 'fw-sample {{ source }}-to-{{ dest }}: '
+	option log_limit '{{ rule.log_limit | default('1/minute') }}'
+{% endif %}
+
+{% endmacro %}
+{% macro network_sections(any_source) %}
+{% for network in networks %}
+{% set file = config_firewall[network.alias] | default({}) %}
+{% if not any_source %}
+{# ICMP from every network that an inbound rule lets in, limited to the same addresses as that rule #}
+{% set icmp = [] %}
+{% for rule in file.inbound_rules | default([]) %}
+{% for source in rule.sources if source not in ['tailscale', '*'] %}
+{% set entry = {'name': source ~ '-to-' ~ network.alias ~ ' ICMP', 'source': source, 'protocol': 'icmp',
+                'source_addresses': rule.source_addresses | default([]),
+                'destination_addresses': rule.destination_addresses | default([])} %}
+{% if entry not in icmp %}
+{% set _ = icmp.append(entry) %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% for rule in icmp %}
+{{ accept_rule(rule, rule.source, network.alias, none) }}
+{% endfor %}
+{% endif %}
+{% for rule in file.inbound_rules | default([]) %}
+{% for source in rule.sources if (source == '*') == any_source %}
+{{ accept_rule(rule, source, network.alias, network.interface if network.vlan == "native" else network.interface ~ "." ~ network.vlan) }}
+{% endfor %}
+{% endfor %}
+{% if not any_source %}
+{% set internet = file.internet_access | default(true) %}
+{% for rule in ([{}] if internet is sameas true else ([] if internet is sameas false else internet)) %}
+{{ accept_rule(rule, network.alias, 'wan', none) }}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% endmacro %}
+{{ network_sections(true) }}
 {% if additional_firewall_config is defined %}
 {{ additional_firewall_config }}
 {% endif %}
+
+{{ network_sections(false) }}

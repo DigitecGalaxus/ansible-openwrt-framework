@@ -1,0 +1,36 @@
+ansible_user: root
+ansible_ssh_private_key_file: "ssh-key-openwrt.pem"
+openwrt_root_password: "{{ openwrt_root_password }}"
+api_pw: "{{ luci_apireader_password }}"
+global_int_dns:
+  - server: 10.1.2.3
+  - server: 172.1.2.3
+# Domain suffix dnsmasq answers locally for each network: <network alias>.<local_domain>
+local_domain: lan
+# Upstream plain-DNS resolver per filtering profile. A network selects one via
+# `dns_profile:`; networks without it use `default_dns_profile`.
+dns_resolvers:
+  malware: 1.1.1.2   # Cloudflare malware-blocking
+  family: 1.1.1.3    # Cloudflare for Families (malware + adult content)
+default_dns_profile: malware
+ntp:
+  enable_server: 1
+# Local DNS-over-HTTPS stubs (https-dns-proxy), one instance per profile. Ready to use, but dnsmasq does not forward to them.
+doh_stubs:
+  malware:
+    local_stub: 127.0.0.1#5053
+    port: '5053'
+    url: https://freedns.controld.com/p1
+  malware_ads_porn:
+    local_stub: 127.0.0.1#5054
+    port: '5054'
+    url: https://freedns.controld.com/family
+  malware_ads:
+    local_stub: 127.0.0.1#5055
+    port: '5055'
+    url: https://freedns.controld.com/p2
+forwarding_dns_domains:
+  - "intranet.domain"
+  - "int.publicdomain.com"
+adblock_whitelist:
+  - "app.monitoringurl.ch"

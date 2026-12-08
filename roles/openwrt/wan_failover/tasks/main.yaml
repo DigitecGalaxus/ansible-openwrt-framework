@@ -1,6 +1,6 @@
-- name: Copy wan-failover.sh to /usr/bin/wan-failover.sh
-  ansible.builtin.copy:
-    src: wan-failover.sh
+- name: Template wan-failover.sh.j2 to /usr/bin/wan-failover.sh
+  ansible.builtin.template:
+    src: wan-failover.sh.j2
     dest: /usr/bin/wan-failover.sh
     mode: '0755'
   notify: Restart wan_failover

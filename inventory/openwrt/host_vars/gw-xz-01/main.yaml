@@ -5,7 +5,6 @@ networks:
   routes_advertised: true
   gateway_address: 172.20.8.1
   mask: 255.255.248.0
-  name_server: 1.1.1.1
   domain_name: intranet.domain
   netboot_server: 172.20.8.7
   conditional_dns: "{{ forwarding_dns_domains }}"
@@ -19,11 +18,8 @@ networks:
   routes_advertised: true
   gateway_address: 172.20.16.1
   mask: 255.255.248.0
-  name_server: 1.1.1.1
   domain_name: intranet.domain
   conditional_dns: "{{ forwarding_dns_domains }}"
-  has_access_to:
-    - office2
   range:
     start: 256
     limit: 1790
@@ -34,23 +30,18 @@ networks:
   routes_advertised: true
   gateway_address: 172.20.24.1
   mask: 255.255.248.0
-  name_server: 1.1.1.1
   domain_name: intranet.domain
   conditional_dns: "{{ forwarding_dns_domains }}"
-  has_access_to:
-    - office
   range:
     start: 256
     limit: 1790
-  
+
 - alias: isolated
   interface: eth2
   vlan: 99
   gateway_address: 192.168.224.1
   mask: 255.255.255.0
-  name_server: 1.1.1.1
   domain_name: isolated.local
-  internet_access: false
   range:
     start: 10
     limit: 240
@@ -72,7 +63,7 @@ static_wan_interfaces:
   wan:
     device: 'eth0'
     proto: 'static'
-    ipaddr: '32.12.225.22' 
+    ipaddr: '32.12.225.22'
     netmask: '255.255.255.252'
     gateway: '32.12.225.21'
     broadcast: '32.12.225.23'

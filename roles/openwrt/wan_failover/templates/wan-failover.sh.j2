@@ -7,8 +7,8 @@ readonly CHECK_INTERVAL=1
 readonly CHECK_INTERVAL_ON_ERROR=15
 declare -ir FAILURE_THRESHOLD=3
 declare -ar PUBLIC_IPS=("1.1.1.1" "8.8.8.8" "208.67.222.222")
-readonly WAN1_INTERFACE="eth0"
-readonly WAN2_INTERFACE="eth1"
+readonly WAN1_INTERFACE="{{ wan_failover_primary_interface | default('eth0') }}"
+readonly WAN2_INTERFACE="{{ wan_failover_backup_interface | default('eth1') }}"
 declare -A LOG_LEVELS=([DEBUG]=0 [INFO]=1 [WARN]=2 [ERROR]=3)
 readonly SCRIPT_LOG_LEVEL="INFO"
 
@@ -45,6 +45,48 @@ cleanup() {
     exit 0
 }
 
+# Function to wait for bootstrap DNS reachability after a route change.
+# The https-dns-proxy instances use bootstrap DNS servers to resolve the DoH
+# resolver hostname. After switching the default route, the new path may not
+# be immediately functional (ARP resolution, routing table propagation, etc).
+# If the proxy restarts before any bootstrap DNS is reachable, the instances
+# crash with a c-ares fatal error and procd exhausts its respawn retries,
+# leaving them down. This function waits until at least one bootstrap DNS is
+# reachable via the default route before returning.
+wait_for_bootstrap_dns() {
+    local -a bootstrap_ips=("1.1.1.1" "1.0.0.1" "8.8.8.8" "8.8.4.4")
+    local max_attempts=3
+    local attempt ip
+    for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+        for ip in "${bootstrap_ips[@]}"; do
+            if ping -c 1 -W 1 "$ip" >/dev/null 2>&1; then
+                log_message "Bootstrap DNS $ip reachable after route change (attempt $attempt/$max_attempts)" "INFO"
+                return 0
+            fi
+        done
+        if (( attempt < max_attempts )); then
+            log_message "No bootstrap DNS reachable yet, retrying in 1s (attempt $attempt/$max_attempts)" "INFO"
+            sleep 1
+        fi
+    done
+    log_message "Warning: No bootstrap DNS reachable after $max_attempts attempts, restarting https-dns-proxy anyway" "WARN"
+    return 1
+}
+
+# Function to restart https-dns-proxy after a route change.
+# The proxy uses bootstrap DNS to resolve the DoH resolver hostname. When the
+# default route switches WAN, the proxy may have exited (or procd may have
+# given up respawning it). Restarting it here lets it re-resolve over the
+# now-active WAN. Failure is non-fatal: we only log a warning so the failover
+# loop itself is not disrupted.
+restart_https_dns_proxy() {
+    if /etc/init.d/https-dns-proxy restart >/dev/null 2>&1; then
+        log_message "Successfully restarted https-dns-proxy service after route change" "INFO"
+    else
+        log_message "Warning: Failed to restart https-dns-proxy service (service may be absent)" "WARN"
+    fi
+}
+
 # Function to check connectivity via a specific interface
 write_unreachable_count_to_file() {
     local interface="$1"
@@ -71,6 +113,11 @@ switch_to_wan2() {
         if ip route add default via "$wan2_gateway" dev $WAN2_INTERFACE metric $ROUTE_METRIC; then
             USING_WAN2_ROUTE=true
             log_message "Successfully switched to WAN2" "INFO"
+            # Wait for bootstrap DNS to be reachable via the new route before
+            # restarting https-dns-proxy, so the instances don't crash on startup
+            wait_for_bootstrap_dns
+            # Restart https-dns-proxy so it re-resolves the DoH resolver over WAN2
+            restart_https_dns_proxy
         else
             log_message "Failed to add WAN2 route" "WARN"
         fi
@@ -95,6 +142,12 @@ switch_to_wan1() {
         else
             log_message "Error: Failed to restart Tailscale service" "ERROR"
         fi
+
+        # Wait for bootstrap DNS to be reachable via WAN1 before restarting
+        # https-dns-proxy, so the instances don't crash on startup
+        wait_for_bootstrap_dns
+        # Restart https-dns-proxy so it re-resolves the DoH resolver over WAN1
+        restart_https_dns_proxy
         
     fi
 }
@@ -116,7 +169,7 @@ run_failover_loop() {
         if ! ip addr show dev $WAN1_INTERFACE | grep -q "inet "; then
             if ! ip addr show dev $WAN2_INTERFACE | grep -q "inet "; then
                 log_message "No IP assigned to either $WAN1_INTERFACE or $WAN2_INTERFACE, removing temp files and exiting. Either the router is down or it is the backup OpenWRT router." "DEBUG"
-                # Removing the temp files to stop the telegraf monitoring for wan failover
+                # Removing the temp files that hold the failed ping counts per WAN interface
                 rm -f "$WAN1_TEMP_FILE" "$WAN2_TEMP_FILE"
                 sleep $CHECK_INTERVAL_ON_ERROR
                 continue
